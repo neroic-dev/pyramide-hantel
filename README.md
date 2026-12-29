@@ -1,4 +1,4 @@
-# Hantel-Helfer
+# pyramide-hantel
 
 Kleines Windows-Skript für das Hanteltraining in „How They Built the Pyramids“. Es liest die Leiste am Bildschirm aus und klickt, wenn die Nadel in der weißen Zone ist.
 
