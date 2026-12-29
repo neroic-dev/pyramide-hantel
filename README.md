@@ -14,11 +14,13 @@ Geklickt wird nur, wenn das Spiel im Vordergrund und die Leiste sichtbar ist. Di
 
 | Option | Standard | Bedeutung |
 | --- | --- | --- |
-| `-Vorlauf` | 35 | So viele Millisekunden früher wird geklickt. Klicks zu spät: erhöhen. Zu früh: senken. |
-| `-Frueh` | 0.25 | Zielpunkt vor der Mitte, in Breiten der weißen Zone. 0 ist die Mitte, 0.5 der vordere Rand. |
+| `-Vorlauf` | 31 | So viele Millisekunden früher wird geklickt. Klicks zu spät: erhöhen. Zu früh: senken. |
+| `-Frueh` | 0 | Zielpunkt vor der Mitte, in Breiten der weißen Zone. 0 ist die Mitte, 0.5 der vordere Rand. |
+| `-RechtsSpaeter` | 5 | Läuft die Nadel nach rechts, wird so viele Millisekunden später geklickt. |
+| `-NurLinksAb` | 0.035 | Ist die weiße Zone schmaler (Anteil der Leiste), wird nur geklickt, wenn die Nadel nach links läuft. 0 schaltet das ab. |
 | `-NurAnzeigen` | aus | Liest nur mit und klickt nie. |
 
-Beispiel: `Hantel-Helfer.bat -Vorlauf 45`
+Beispiel: `Hantel-Helfer.bat -Vorlauf 28`
 
 Messwerte und Klicks landen in `Hantel-Log.csv` neben dem Skript.
 

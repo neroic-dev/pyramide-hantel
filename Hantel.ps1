@@ -1,10 +1,12 @@
 ﻿# Hantel-Helfer fuer "How They Built the Pyramids"
 # F7 = an/aus, F8 = beenden. Klickt nur, wenn das Spiel im Vordergrund ist und die Leiste sichtbar ist.
 param(
-    [int]$Vorlauf = 35,          # Millisekunden, die frueher geklickt wird. Klick zu spaet: erhoehen. Zu frueh: senken.
+    [int]$Vorlauf = 31,          # Millisekunden, die frueher geklickt wird. Klick zu spaet: erhoehen. Zu frueh: senken.
     [switch]$NurAnzeigen,        # liest nur mit und klickt nie
     [int]$Sekunden = 0,          # nach so vielen Sekunden beenden (0 = nie)
-    [double]$Frueh = 0.25,       # Zielpunkt vor der Mitte, in Breiten der weissen Zone (0 = Mitte, 0.5 = vorderer Rand)
+    [double]$Frueh = 0,          # Zielpunkt vor der Mitte, in Breiten der weissen Zone (0 = Mitte, 0.5 = vorderer Rand)
+    [int]$RechtsSpaeter = 5,     # laeuft die Nadel nach rechts, so viele Millisekunden spaeter klicken (aus Messwerten)
+    [double]$NurLinksAb = 0.035, # ist die weisse Zone schmaler, nur klicken, wenn die Nadel nach links laeuft (0 = immer beide)
     [string]$Log = "$PSScriptRoot\Hantel-Log.csv",   # Messwerte zum Nachjustieren, bei jedem Start neu
     [string]$TestBild = ""       # wertet ein gespeichertes Bild aus und beendet sich
 )
@@ -110,7 +112,7 @@ public static class Hantel
         bool hit = now && !was; was = now; return hit;
     }
 
-    public static void Run(int lead, bool readOnly, int seconds, string logFile, double early)
+    public static void Run(int lead, bool readOnly, int seconds, string logFile, double early, int rightLater, double leftOnlyBelow)
     {
         SetProcessDPIAware();
         timeBeginPeriod(1);
@@ -175,8 +177,9 @@ public static class Hantel
                 v = a1 / a2;                                             // Ausgleichsgerade glaettet Messfehler
                 if (Math.Abs(v) < 0.00005) continue;
                 double aim = -Math.Sign(v) * early * width;              // Zielpunkt vor der Mitte
-                double wait = mt + (aim - mp) / v - t - lead;            // ms bis zum Klick
+                double wait = mt + (aim - mp) / v - t - lead + (v > 0 ? rightLater : 0);            // ms bis zum Klick
                 double tolerance = (early + 0.15) * width / Math.Abs(v); // spaetestens in der Mitte, sonst naechster Durchlauf
+                if (v > 0 && width < leftOnlyBelow) continue;            // nach rechts ist bei schmaler Zone zu unsicher
                 if (readOnly || t < pauseUntil || wait > 20 || wait < -tolerance) continue;
                 while (sw.Elapsed.TotalMilliseconds < t + wait) Thread.SpinWait(50);
                 if (GetForegroundWindow() != win) continue;
@@ -203,4 +206,4 @@ public static class Hantel
 
 if ($TestBild) { [Hantel]::Test($TestBild); return }
 Write-Host "Hantel-Helfer: F7 = an/aus, F8 = beenden. Vorlauf: $Vorlauf ms"
-[Hantel]::Run($Vorlauf, [bool]$NurAnzeigen, $Sekunden, $Log, $Frueh)
+[Hantel]::Run($Vorlauf, [bool]$NurAnzeigen, $Sekunden, $Log, $Frueh, $RechtsSpaeter, $NurLinksAb)
