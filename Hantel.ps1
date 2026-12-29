@@ -1,0 +1,206 @@
+﻿# Hantel-Helfer fuer "How They Built the Pyramids"
+# F7 = an/aus, F8 = beenden. Klickt nur, wenn das Spiel im Vordergrund ist und die Leiste sichtbar ist.
+param(
+    [int]$Vorlauf = 35,          # Millisekunden, die frueher geklickt wird. Klick zu spaet: erhoehen. Zu frueh: senken.
+    [switch]$NurAnzeigen,        # liest nur mit und klickt nie
+    [int]$Sekunden = 0,          # nach so vielen Sekunden beenden (0 = nie)
+    [double]$Frueh = 0.25,       # Zielpunkt vor der Mitte, in Breiten der weissen Zone (0 = Mitte, 0.5 = vorderer Rand)
+    [string]$Log = "$PSScriptRoot\Hantel-Log.csv",   # Messwerte zum Nachjustieren, bei jedem Start neu
+    [string]$TestBild = ""       # wertet ein gespeichertes Bild aus und beendet sich
+)
+$ErrorActionPreference = "Stop"
+
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+public static class Hantel
+{
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
+    [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+
+    // Lage der Leiste, gemessen an einem Bild mit 1456 x 819 Pixeln (unten mittig verankert)
+    public static Rectangle Bar(int w, int h)
+    {
+        double s = h / 819.0;
+        return new Rectangle((int)Math.Round(w / 2.0 + (449 - 728) * s), (int)Math.Round(641 * s),
+                             (int)Math.Round(558 * s), (int)Math.Round(40 * s));
+    }
+
+    static int[] Pixels(Bitmap b)
+    {
+        BitmapData d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+        int[] p = new int[b.Width * b.Height];
+        Marshal.Copy(d.Scan0, p, 0, p.Length);
+        b.UnlockBits(d);
+        return p;
+    }
+
+    static bool Bright(int c) { return ((c >> 16) & 255) > 215 && ((c >> 8) & 255) > 205 && (c & 255) > 150; }
+    static bool Dark(int c) { return ((c >> 16) & 255) < 110 && ((c >> 8) & 255) < 100 && (c & 255) < 90; }
+
+    static void LongestRun(int[] p, int w, int y, out int start, out int len)
+    {
+        start = 0; len = 0; int s = -1;
+        for (int x = 0; x <= w; x++)
+        {
+            bool on = x < w && Bright(p[y * w + x]);
+            if (on && s < 0) s = x;
+            if (!on && s >= 0) { if (x - s > len) { len = x - s; start = s; } s = -1; }
+        }
+    }
+
+    // Positionen als Anteil der Leistenbreite (0 = links, 1 = rechts)
+    public static bool Analyze(Bitmap b, out double needle, out double zone, out double zoneWidth)
+    {
+        needle = zone = zoneWidth = -1;
+        int w = b.Width, h = b.Height;
+        int[] p = Pixels(b);
+        int top = (int)(h * 0.09), mid = h / 2, dark = 0, s, n;
+        for (int x = 0; x < w; x++) if (Dark(p[top * w + x])) dark++;
+        if (dark < w * 0.8) return false;                      // Leiste nicht sichtbar
+        LongestRun(p, w, top, out s, out n);                   // ueber der Farbzone ist nur die Nadel hell
+        if (n < 2 || n > w * 0.04) return false;
+        needle = (s + n / 2.0) / w;
+        LongestRun(p, w, mid, out s, out n);
+        if (n < w * 0.018) return false;                       // nur die Nadel, keine helle Zone
+        zone = (s + n / 2.0) / w; zoneWidth = (double)n / w;
+        return true;
+    }
+
+    public static void Test(string file)
+    {
+        using (Bitmap full = new Bitmap(file))
+        using (Bitmap b = full.Clone(Bar(full.Width, full.Height), PixelFormat.Format32bppRgb))
+        {
+            double a, z, zw;
+            bool ok = Analyze(b, out a, out z, out zw);
+            Console.WriteLine("Bild {0}x{1} erkannt={2} Nadel={3:F3} Zone={4:F3} Breite={5:F3}", full.Width, full.Height, ok, a, z, zw);
+        }
+    }
+
+    static IntPtr lastWindow; static bool lastIsGame;
+    static bool IsGame(IntPtr h)
+    {
+        if (h == IntPtr.Zero) return false;
+        if (h == lastWindow) return lastIsGame;
+        uint pid; GetWindowThreadProcessId(h, out pid);
+        bool g = false;
+        try { using (Process q = Process.GetProcessById((int)pid)) g = q.ProcessName == "Pyramid"; } catch { }
+        lastWindow = h; lastIsGame = g;
+        return g;
+    }
+
+    static bool Pressed(int key, ref bool was)
+    {
+        bool now = (GetAsyncKeyState(key) & 0x8000) != 0;
+        bool hit = now && !was; was = now; return hit;
+    }
+
+    public static void Run(int lead, bool readOnly, int seconds, string logFile, double early)
+    {
+        SetProcessDPIAware();
+        timeBeginPeriod(1);
+        Stopwatch sw = Stopwatch.StartNew();
+        bool active = readOnly, k7 = false, k8 = false;
+        double lastPos = -1, lastT = 0, v = 0, pauseUntil = 0, lastPrint = -1000;
+        int frames = 0, seen = 0, clicks = 0;
+        Bitmap bmp = null; Graphics g = null;
+        double[] ts = new double[4], ps = new double[4]; int cnt = 0;   // letzte Messpunkte seit dem Richtungswechsel
+        System.Text.StringBuilder log = new System.Text.StringBuilder();
+        System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
+        System.IO.File.WriteAllText(logFile, "ms,nadel,zone,breite,tempo,maus,klick\r\n");
+        try
+        {
+            while (seconds <= 0 || sw.Elapsed.TotalSeconds < seconds)
+            {
+                if (Pressed(0x77, ref k8)) break;
+                if (Pressed(0x76, ref k7) && !readOnly)
+                {
+                    active = !active; lastPos = -1; v = 0;
+                    Console.WriteLine(active ? "AN" : "AUS");
+                    Console.Beep(active ? 900 : 500, 120);
+                }
+                IntPtr win = GetForegroundWindow();
+                if (!active || !IsGame(win)) { lastPos = -1; v = 0; Thread.Sleep(20); continue; }
+
+                RECT r; POINT o = new POINT();
+                GetClientRect(win, out r); ClientToScreen(win, ref o);
+                if (r.R < 200 || r.B < 200) { Thread.Sleep(50); continue; }
+                Rectangle bar = Bar(r.R, r.B);
+                if (bmp == null || bmp.Width != bar.Width || bmp.Height != bar.Height)
+                {
+                    if (g != null) g.Dispose();
+                    if (bmp != null) bmp.Dispose();
+                    bmp = new Bitmap(bar.Width, bar.Height, PixelFormat.Format32bppRgb);
+                    g = Graphics.FromImage(bmp);
+                }
+                g.CopyFromScreen(o.X + bar.X, o.Y + bar.Y, 0, 0, bmp.Size);
+                double t = sw.Elapsed.TotalMilliseconds, pos, zone, width;
+                frames++;
+                if (!Analyze(bmp, out pos, out zone, out width)) { lastPos = -1; v = 0; Thread.Sleep(5); continue; }
+                seen++;
+                if (readOnly && t - lastPrint > 250)
+                {
+                    lastPrint = t;
+                    Console.WriteLine("Nadel={0:F3} Zone={1:F3} Breite={2:F3} Tempo={3:F2}/s", pos, zone, width, v * 1000);
+                }
+                log.AppendFormat(inv, "{0:F1},{1:F4},{2:F4},{3:F4},{4:F3},{5},0\r\n", t, pos, zone, width, v * 1000, (GetAsyncKeyState(1) & 0x8000) != 0 ? 1 : 0);
+                if (log.Length > 20000 && v == 0) { System.IO.File.AppendAllText(logFile, log.ToString()); log.Clear(); }
+                if (lastPos < 0 || t - lastT > 100) { lastPos = pos; lastT = t; v = 0; cnt = 1; ts[0] = t; ps[0] = pos - zone; continue; }
+                if (Math.Abs(pos - lastPos) < 0.002) { Thread.Sleep(1); continue; }   // noch dasselbe Bild
+                double nv = (pos - lastPos) / (t - lastT);
+                if (v != 0 && Math.Sign(v) != Math.Sign(nv)) cnt = 0;               // umgedreht: neu messen
+                lastPos = pos; lastT = t;
+                if (cnt == 4) { for (int i = 0; i < 3; i++) { ts[i] = ts[i + 1]; ps[i] = ps[i + 1]; } cnt = 3; }
+                ts[cnt] = t; ps[cnt] = pos - zone; cnt++;                           // Abstand zur Zone, falls sie sich bewegt
+                v = nv;
+                if (cnt < 3) continue;
+                double mt = 0, mp = 0, a1 = 0, a2 = 0;
+                for (int i = 0; i < cnt; i++) { mt += ts[i] / cnt; mp += ps[i] / cnt; }
+                for (int i = 0; i < cnt; i++) { a1 += (ts[i] - mt) * (ps[i] - mp); a2 += (ts[i] - mt) * (ts[i] - mt); }
+                v = a1 / a2;                                             // Ausgleichsgerade glaettet Messfehler
+                if (Math.Abs(v) < 0.00005) continue;
+                double aim = -Math.Sign(v) * early * width;              // Zielpunkt vor der Mitte
+                double wait = mt + (aim - mp) / v - t - lead;            // ms bis zum Klick
+                double tolerance = (early + 0.15) * width / Math.Abs(v); // spaetestens in der Mitte, sonst naechster Durchlauf
+                if (readOnly || t < pauseUntil || wait > 20 || wait < -tolerance) continue;
+                while (sw.Elapsed.TotalMilliseconds < t + wait) Thread.SpinWait(50);
+                if (GetForegroundWindow() != win) continue;
+                mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+                Thread.Sleep(25);
+                mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+                clicks++;
+                log.AppendFormat(inv, "{0:F1},{1:F4},{2:F4},{3:F4},{4:F3},1,1\r\n", t + Math.Max(0, wait), pos, zone, width, v * 1000);
+                pauseUntil = sw.Elapsed.TotalMilliseconds + 250;
+                lastPos = -1; v = 0;
+            }
+        }
+        finally
+        {
+            timeEndPeriod(1);
+            System.IO.File.AppendAllText(logFile, log.ToString());
+            if (g != null) g.Dispose();
+            if (bmp != null) bmp.Dispose();
+            Console.WriteLine("Beendet. Bilder={0}, Leiste erkannt={1}, Klicks={2}", frames, seen, clicks);
+        }
+    }
+}
+'@
+
+if ($TestBild) { [Hantel]::Test($TestBild); return }
+Write-Host "Hantel-Helfer: F7 = an/aus, F8 = beenden. Vorlauf: $Vorlauf ms"
+[Hantel]::Run($Vorlauf, [bool]$NurAnzeigen, $Sekunden, $Log, $Frueh)
