@@ -1,14 +1,13 @@
-﻿# Hantel-Helfer fuer "How They Built the Pyramids"
+# Hantel-Helfer fuer "How They Built the Pyramids"
 # F7 = an/aus, F8 = beenden. Klickt nur, wenn das Spiel im Vordergrund ist und die Leiste sichtbar ist.
 param(
-    [int]$Vorlauf = 31,          # Millisekunden, die frueher geklickt wird. Klick zu spaet: erhoehen. Zu frueh: senken.
+    [int]$Vorlauf = 40,          # so viele ms nach dem gelesenen Bild soll die Nadel in der Mitte sein. Klick zu spaet: erhoehen. Zu frueh: senken.
+    [double]$Genau = 0.5,        # erlaubte Abweichung in Breiten der weissen Zone. Kleiner = sicherer, aber langsamer
     [switch]$NurAnzeigen,        # liest nur mit und klickt nie
     [int]$Sekunden = 0,          # nach so vielen Sekunden beenden (0 = nie)
-    [double]$Frueh = 0,          # Zielpunkt vor der Mitte, in Breiten der weissen Zone (0 = Mitte, 0.5 = vorderer Rand)
-    [int]$RechtsSpaeter = 5,     # laeuft die Nadel nach rechts, so viele Millisekunden spaeter klicken (aus Messwerten)
-    [double]$NurLinksAb = 0.035, # ist die weisse Zone schmaler, nur klicken, wenn die Nadel nach links laeuft (0 = immer beide)
     [string]$Log = "$PSScriptRoot\Hantel-Log.csv",   # Messwerte zum Nachjustieren, bei jedem Start neu
-    [string]$TestBild = ""       # wertet ein gespeichertes Bild aus und beendet sich
+    [string]$TestBild = "",      # wertet ein gespeichertes Bild aus und beendet sich
+    [switch]$NurLaden            # laedt nur den Code (fuer Tests)
 )
 $ErrorActionPreference = "Stop"
 
@@ -20,8 +19,69 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Threading;
 
+// Sagt voraus, wann die Nadel die Mitte der Zone erreicht, auch ueber die Umkehr am Rand hinweg.
+public class Predictor
+{
+    const double Lo = 0.0205, Hi = 0.9795;      // Umkehrpunkte der Nadel (gemessen)
+    double[] ts = new double[8], us = new double[8];
+    int n = 0, dir = 0;
+    double lastT = -1, lastP, zone = -1, width;
+    public double Speed;                        // Anteil der Leiste pro ms, mit Vorzeichen
+    public double Zone { get { return zone; } }
+
+    public void Reset() { Restart(); zone = -1; Speed = 0; }
+    void Restart() { n = 0; dir = 0; lastT = -1; }
+
+    // Liefert die ms bis zur Mitte, oder -1, wenn noch keine Aussage moeglich ist
+    public double Next(double t, double p, double z, double w)
+    {
+        bool covered = Math.Abs(p - z) < w / 2 + 0.02;                   // Nadel verfaelscht die Zone
+        if (zone < 0) { zone = z; width = w; }
+        else if (Math.Abs(z - zone) > 0.03 || (!covered && Math.Abs(w - width) > 0.02)) { Restart(); zone = z; width = w; }
+        else if (!covered) { zone = z; width = w; }
+
+        if (lastT >= 0 && t - lastT > 60) Restart();                     // Luecke: neu messen
+        if (lastT < 0) { lastT = t; lastP = p; Add(t, p); return -1; }
+        double d = p - lastP;
+        if (t - lastT < 8) return -1;                                    // noch dasselbe Bild
+        int nd = d > 0 ? 1 : -1;
+        if (dir != 0 && nd != dir)
+        {
+            double wall = dir > 0 ? Hi : Lo;
+            if (n > 1) n--;                                              // Punkt direkt am Rand ist mehrdeutig
+            for (int i = 0; i < n; i++) us[i] = 2 * wall - us[i];        // alte Punkte an der Wand spiegeln
+        }
+        dir = nd; lastT = t; lastP = p;
+        Add(t, p);
+        if (n < 3) return -1;
+        double mt = 0, mu = 0, a = 0, b = 0;
+        for (int i = 0; i < n; i++) { mt += ts[i] / n; mu += us[i] / n; }
+        for (int i = 0; i < n; i++) { a += (ts[i] - mt) * (us[i] - mu); b += (ts[i] - mt) * (ts[i] - mt); }
+        double v = a / b;
+        if (Math.Sign(v) != dir || Math.Abs(v) < 0.0003 || Math.Abs(v) > 0.006) return -1;
+        Speed = v;
+        double now = mu + v * (t - mt), way = (zone - now) * dir;
+        if (way < 0) { double edge = dir > 0 ? Hi : Lo; way = (edge - now) * dir + Math.Abs(edge - zone); }
+        return way / Math.Abs(v);
+    }
+
+    void Add(double t, double u)
+    {
+        if (n == 8) { for (int i = 0; i < 7; i++) { ts[i] = ts[i + 1]; us[i] = us[i + 1]; } n = 7; }
+        ts[n] = t; us[n] = u; n++;
+    }
+
+    // Lohnt sich ein Klick in diesem Bild? Nur, wenn die Nadel im passenden Spielbild nah genug an der Mitte ist.
+    public bool ShouldClick(double ms, int lead, double precision)
+    {
+        return ms >= 0 && Math.Abs(ms - lead) * Math.Abs(Speed) <= precision * width;
+    }
+}
+
 public static class Hantel
 {
+    public const double ClickPhase = 5;         // ms nach dem Bildwechsel: hier zaehlt der Klick immer im selben Spielbild
+
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
@@ -112,16 +172,16 @@ public static class Hantel
         bool hit = now && !was; was = now; return hit;
     }
 
-    public static void Run(int lead, bool readOnly, int seconds, string logFile, double early, int rightLater, double leftOnlyBelow)
+    public static void Run(int lead, bool readOnly, int seconds, string logFile, double precision)
     {
         SetProcessDPIAware();
         timeBeginPeriod(1);
         Stopwatch sw = Stopwatch.StartNew();
         bool active = readOnly, k7 = false, k8 = false;
-        double lastPos = -1, lastT = 0, v = 0, pauseUntil = 0, lastPrint = -1000;
+        double pauseUntil = 0, lastPrint = -1000;
         int frames = 0, seen = 0, clicks = 0;
         Bitmap bmp = null; Graphics g = null;
-        double[] ts = new double[4], ps = new double[4]; int cnt = 0;   // letzte Messpunkte seit dem Richtungswechsel
+        Predictor pred = new Predictor();
         System.Text.StringBuilder log = new System.Text.StringBuilder();
         System.Globalization.CultureInfo inv = System.Globalization.CultureInfo.InvariantCulture;
         System.IO.File.WriteAllText(logFile, "ms,nadel,zone,breite,tempo,maus,klick\r\n");
@@ -132,12 +192,12 @@ public static class Hantel
                 if (Pressed(0x77, ref k8)) break;
                 if (Pressed(0x76, ref k7) && !readOnly)
                 {
-                    active = !active; lastPos = -1; v = 0;
+                    active = !active; pred.Reset();
                     Console.WriteLine(active ? "AN" : "AUS");
                     Console.Beep(active ? 900 : 500, 120);
                 }
                 IntPtr win = GetForegroundWindow();
-                if (!active || !IsGame(win)) { lastPos = -1; v = 0; Thread.Sleep(20); continue; }
+                if (!active || !IsGame(win)) { pred.Reset(); Thread.Sleep(20); continue; }
 
                 RECT r; POINT o = new POINT();
                 GetClientRect(win, out r); ClientToScreen(win, ref o);
@@ -150,46 +210,29 @@ public static class Hantel
                     bmp = new Bitmap(bar.Width, bar.Height, PixelFormat.Format32bppRgb);
                     g = Graphics.FromImage(bmp);
                 }
-                g.CopyFromScreen(o.X + bar.X, o.Y + bar.Y, 0, 0, bmp.Size);
+                g.CopyFromScreen(o.X + bar.X, o.Y + bar.Y, 0, 0, bmp.Size);      // wartet auf den Bildwechsel
                 double t = sw.Elapsed.TotalMilliseconds, pos, zone, width;
                 frames++;
-                if (!Analyze(bmp, out pos, out zone, out width)) { lastPos = -1; v = 0; Thread.Sleep(5); continue; }
+                if (!Analyze(bmp, out pos, out zone, out width)) { pred.Reset(); Thread.Sleep(5); continue; }
                 seen++;
+                double ms = pred.Next(t, pos, zone, width);
                 if (readOnly && t - lastPrint > 250)
                 {
                     lastPrint = t;
-                    Console.WriteLine("Nadel={0:F3} Zone={1:F3} Breite={2:F3} Tempo={3:F2}/s", pos, zone, width, v * 1000);
+                    Console.WriteLine("Nadel={0:F3} Zone={1:F3} Breite={2:F3} Tempo={3:F2}/s", pos, zone, width, pred.Speed * 1000);
                 }
-                log.AppendFormat(inv, "{0:F1},{1:F4},{2:F4},{3:F4},{4:F3},{5},0\r\n", t, pos, zone, width, v * 1000, (GetAsyncKeyState(1) & 0x8000) != 0 ? 1 : 0);
-                if (log.Length > 20000 && v == 0) { System.IO.File.AppendAllText(logFile, log.ToString()); log.Clear(); }
-                if (lastPos < 0 || t - lastT > 100) { lastPos = pos; lastT = t; v = 0; cnt = 1; ts[0] = t; ps[0] = pos - zone; continue; }
-                if (Math.Abs(pos - lastPos) < 0.002) { Thread.Sleep(1); continue; }   // noch dasselbe Bild
-                double nv = (pos - lastPos) / (t - lastT);
-                if (v != 0 && Math.Sign(v) != Math.Sign(nv)) cnt = 0;               // umgedreht: neu messen
-                lastPos = pos; lastT = t;
-                if (cnt == 4) { for (int i = 0; i < 3; i++) { ts[i] = ts[i + 1]; ps[i] = ps[i + 1]; } cnt = 3; }
-                ts[cnt] = t; ps[cnt] = pos - zone; cnt++;                           // Abstand zur Zone, falls sie sich bewegt
-                v = nv;
-                if (cnt < 3) continue;
-                double mt = 0, mp = 0, a1 = 0, a2 = 0;
-                for (int i = 0; i < cnt; i++) { mt += ts[i] / cnt; mp += ps[i] / cnt; }
-                for (int i = 0; i < cnt; i++) { a1 += (ts[i] - mt) * (ps[i] - mp); a2 += (ts[i] - mt) * (ts[i] - mt); }
-                v = a1 / a2;                                             // Ausgleichsgerade glaettet Messfehler
-                if (Math.Abs(v) < 0.00005) continue;
-                double aim = -Math.Sign(v) * early * width;              // Zielpunkt vor der Mitte
-                double wait = mt + (aim - mp) / v - t - lead + (v > 0 ? rightLater : 0);            // ms bis zum Klick
-                double tolerance = (early + 0.15) * width / Math.Abs(v); // spaetestens in der Mitte, sonst naechster Durchlauf
-                if (v > 0 && width < leftOnlyBelow) continue;            // nach rechts ist bei schmaler Zone zu unsicher
-                if (readOnly || t < pauseUntil || wait > 20 || wait < -tolerance) continue;
-                while (sw.Elapsed.TotalMilliseconds < t + wait) Thread.SpinWait(50);
+                log.AppendFormat(inv, "{0:F1},{1:F4},{2:F4},{3:F4},{4:F3},{5},0\r\n", t, pos, zone, width, pred.Speed * 1000, (GetAsyncKeyState(1) & 0x8000) != 0 ? 1 : 0);
+                if (readOnly || t < pauseUntil || !pred.ShouldClick(ms, lead, t - pauseUntil > 2500 ? precision * 1.6 : precision)) continue;   // nach langem Warten etwas grosszuegiger
+
+                while (sw.Elapsed.TotalMilliseconds < t + ClickPhase) Thread.SpinWait(50);
                 if (GetForegroundWindow() != win) continue;
                 mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
                 Thread.Sleep(25);
                 mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
                 clicks++;
-                log.AppendFormat(inv, "{0:F1},{1:F4},{2:F4},{3:F4},{4:F3},1,1\r\n", t + Math.Max(0, wait), pos, zone, width, v * 1000);
+                log.AppendFormat(inv, "{0:F1},{1:F4},{2:F4},{3:F4},{4:F3},1,1\r\n", t + ClickPhase, pos, zone, width, pred.Speed * 1000);
+                System.IO.File.AppendAllText(logFile, log.ToString()); log.Clear();
                 pauseUntil = sw.Elapsed.TotalMilliseconds + 250;
-                lastPos = -1; v = 0;
             }
         }
         finally
@@ -204,6 +247,7 @@ public static class Hantel
 }
 '@
 
+if ($NurLaden) { return }
 if ($TestBild) { [Hantel]::Test($TestBild); return }
 Write-Host "Hantel-Helfer: F7 = an/aus, F8 = beenden. Vorlauf: $Vorlauf ms"
-[Hantel]::Run($Vorlauf, [bool]$NurAnzeigen, $Sekunden, $Log, $Frueh, $RechtsSpaeter, $NurLinksAb)
+[Hantel]::Run($Vorlauf, [bool]$NurAnzeigen, $Sekunden, $Log, $Genau)

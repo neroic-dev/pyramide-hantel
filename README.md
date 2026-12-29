@@ -14,13 +14,11 @@ Geklickt wird nur, wenn das Spiel im Vordergrund und die Leiste sichtbar ist. Di
 
 | Option | Standard | Bedeutung |
 | --- | --- | --- |
-| `-Vorlauf` | 31 | So viele Millisekunden früher wird geklickt. Klicks zu spät: erhöhen. Zu früh: senken. |
-| `-Frueh` | 0 | Zielpunkt vor der Mitte, in Breiten der weißen Zone. 0 ist die Mitte, 0.5 der vordere Rand. |
-| `-RechtsSpaeter` | 5 | Läuft die Nadel nach rechts, wird so viele Millisekunden später geklickt. |
-| `-NurLinksAb` | 0.035 | Ist die weiße Zone schmaler (Anteil der Leiste), wird nur geklickt, wenn die Nadel nach links läuft. 0 schaltet das ab. |
+| `-Vorlauf` | 40 | So viele Millisekunden nach dem gelesenen Bild soll die Nadel in der Mitte sein. Klicks zu spät: erhöhen. Zu früh: senken. |
+| `-Genau` | 0.5 | Erlaubte Abweichung in Breiten der weißen Zone. Kleiner ist sicherer, aber langsamer. |
 | `-NurAnzeigen` | aus | Liest nur mit und klickt nie. |
 
-Beispiel: `Hantel-Helfer.bat -Vorlauf 28`
+Beispiel: `Hantel-Helfer.bat -Vorlauf 43`
 
 Messwerte und Klicks landen in `Hantel-Log.csv` neben dem Skript.
 
@@ -28,4 +26,5 @@ Messwerte und Klicks landen in `Hantel-Log.csv` neben dem Skript.
 
 - Die Position der Leiste ist für 16:9 ausgelegt.
 - Im exklusiven Vollbild kann das Auslesen scheitern, dann hilft „Randloses Fenster“.
+- Eingestellt und gemessen bei 60 Bildern pro Sekunde.
 - Bei hohen Kombos wird die Nadel schneller und die Zone schmaler. Einzelne Fehlklicks sind möglich.
